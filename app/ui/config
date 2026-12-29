@@ -1,0 +1,14 @@
+{
+  ".url": {
+    "videocropping.Application": {
+      "allUsers": true,
+      "gatewayPrefix": "/app/videocropping",
+      "gatewaySocket": "app.sock",
+      "icon": "images/icon_{0}.png",
+      "protocol": "",
+      "title": "视频裁剪",
+      "type": "iframe",
+      "url": "/app/videocropping"
+    }
+  }
+}

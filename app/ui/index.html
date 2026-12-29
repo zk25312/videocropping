@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>视频裁剪 - 时间线裁剪工具</title>
+<script>
+(function () {
+  // 统一网关下页面地址是 /app/videocropping，页面里的相对资源（js、images、api）
+  // 必须从这个前缀下解析；直接在根路径调试时保持根路径。
+  var path = window.location.pathname || "/";
+  var m = path.match(/^\/app\/videocropping(?:\/|$)/);
+  window.__VC_BASE__ = m ? "/app/videocropping" : "";
+  var base = document.createElement("base");
+  base.href = (window.__VC_BASE__ || "") + "/";
+  document.head.appendChild(base);
+})();
+</script>
+<link rel="icon" href="images/icon_64.png">
+<style>
+  :root { --fn-blue: #2563eb; --fn-dark: #1f2937; --fn-gray: #6b7280; --bg: #f3f4f6; }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif; background: var(--bg); color: var(--fn-dark); }
+  header { background: #fff; border-bottom: 1px solid #e5e7eb; padding: 16px 24px; display: flex; align-items: center; gap: 12px; }
+  header img { width: 36px; height: 36px; border-radius: 6px; }
+  header h1 { font-size: 18px; }
+  header .sub { font-size: 12px; color: var(--fn-gray); margin-top: 2px; }
+  main { max-width: 960px; margin: 20px auto; padding: 0 16px; }
+  .card { background: #fff; border: 1px solid #e5e7eb; border-radius: 10px; padding: 20px; margin-bottom: 16px; }
+  .card h2 { font-size: 15px; margin-bottom: 12px; display: flex; align-items: center; gap: 8px; }
+  .step-badge { background: var(--fn-blue); color: #fff; border-radius: 50%; width: 22px; height: 22px; display: inline-flex; align-items: center; justify-content: center; font-size: 12px; }
+  .hint { font-size: 12px; color: var(--fn-gray); margin-bottom: 10px; line-height: 1.5; }
+  .btn { background: var(--fn-blue); color: #fff; border: 0; border-radius: 6px; padding: 8px 16px; font-size: 14px; cursor: pointer; }
+  .btn:disabled { background: #9ca3af; cursor: not-allowed; }
+  .btn.secondary { background: #e5e7eb; color: var(--fn-dark); }
+  .btn.danger { background: #ef4444; }
+  .browser { border: 1px solid #e5e7eb; border-radius: 8px; overflow: hidden; }
+  .crumb { padding: 10px 12px; background: #f9fafb; border-bottom: 1px solid #e5e7eb; font-size: 13px; word-break: break-all; }
+  .crumb a { color: var(--fn-blue); cursor: pointer; margin-right: 4px; }
+  .browser-list { max-height: 240px; overflow-y: auto; font-size: 13px; }
+  .browser-item { padding: 8px 12px; border-bottom: 1px solid #f3f4f6; cursor: pointer; display: flex; justify-content: space-between; gap: 8px; }
+  .browser-item:hover { background: #f0f6ff; }
+  .browser-item .icon { margin-right: 6px; }
+  .browser-item .size { color: var(--fn-gray); font-size: 12px; white-space: nowrap; }
+  .empty { padding: 20px; text-align: center; color: var(--fn-gray); font-size: 13px; }
+  .info-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 8px 16px; margin-top: 12px; font-size: 13px; }
+  .info-grid div { padding: 6px 0; border-bottom: 1px dashed #e5e7eb; }
+  .info-grid .k { color: var(--fn-gray); margin-right: 6px; }
+  .ok { color: #16a34a; } .bad { color: #ef4444; }
+  .video-wrap { background: #000; border-radius: 8px; overflow: hidden; margin-bottom: 12px; }
+  #video-preview { width: 100%; max-height: 360px; display: block; background: #000; }
+  .timeline-main { padding: 0 10px; margin: 12px 0 6px; }
+  .timeline-ruler { position: relative; height: 22px; }
+  .timeline-ruler span { position: absolute; top: 0; transform: translateX(-50%); font-size: 11px; color: var(--fn-gray); white-space: nowrap; }
+  .timeline-track { position: relative; height: 46px; background: linear-gradient(180deg, #f9fafb, #e5e7eb); border: 1px solid #d1d5db; border-radius: 8px; cursor: pointer; user-select: none; }
+  .timeline-seg-layer { position: absolute; inset: 0; }
+  .timeline-kf-layer { position: absolute; inset: 0; pointer-events: none; }
+  .timeline-kf { position: absolute; top: 0; bottom: 0; width: 1px; background: rgba(0,0,0,.18); }
+  .timeline-kf::after { content: ""; position: absolute; top: 0; left: -3px; width: 7px; height: 6px; background: #6b7280; border-radius: 0 0 2px 2px; }
+  .timeline-seg { position: absolute; top: 7px; bottom: 7px; background: rgba(37,99,235,.28); border: 1px solid rgba(37,99,235,.55); border-radius: 4px; box-sizing: border-box; }
+  .timeline-seg.active { background: rgba(37,99,235,.5); border-color: #1d4ed8; }
+  .timeline-playhead { position: absolute; top: -5px; bottom: -5px; width: 2px; background: #ef4444; pointer-events: none; z-index: 2; }
+  .timeline-handle { position: absolute; top: -3px; bottom: -3px; width: 14px; background: #2563eb; border-radius: 4px; cursor: ew-resize; touch-action: none; box-shadow: 0 0 0 2px #fff; z-index: 3; transform: translateX(-50%); }
+  .timeline-handle:hover, .timeline-handle.dragging { background: #1d4ed8; }
+  .timeline-handle.hidden { display: none; }
+  .timeline-kf-target { position: absolute; top: -3px; bottom: -3px; width: 3px; background: #f59e0b; pointer-events: none; z-index: 4; transform: translateX(-50%); }
+  .kf-step { display: flex; gap: 6px; margin-top: 8px; align-items: center; flex-wrap: wrap; }
+  .prec-row { display: flex; align-items: center; gap: 8px; margin-top: 10px; padding: 10px 12px; background: #fffbeb; border: 1px solid #fde68a; border-radius: 6px; font-size: 13px; }
+  .prec-row.warn { background: #fef2f2; border-color: #fca5a5; }
+  .prec-row label { display: flex; align-items: center; gap: 6px; cursor: pointer; font-weight: 600; }
+  .timeline-times { display: flex; justify-content: space-between; gap: 8px; margin-top: 6px; font-size: 12px; color: var(--fn-gray); flex-wrap: wrap; }
+  .timeline-hint { font-size: 12px; color: var(--fn-gray); margin-top: 8px; line-height: 1.5; }
+  .timeline-empty { padding: 18px; text-align: center; color: var(--fn-gray); font-size: 13px; border: 1px dashed #d1d5db; border-radius: 8px; margin-bottom: 12px; }
+  .timeline { margin: 12px 0; }
+  .seg-row { display: flex; align-items: center; gap: 8px; padding: 8px; background: #f9fafb; border-radius: 6px; margin-bottom: 8px; font-size: 13px; flex-wrap: wrap; cursor: pointer; }
+  .seg-row.active { outline: 2px solid #bfdbfe; background: #eff6ff; }
+  .seg-row input[type=number] { width: 90px; padding: 4px 6px; border: 1px solid #d1d5db; border-radius: 4px; font-size: 13px; }
+  .seg-row .bar { position: relative; flex: 1 1 180px; min-width: 160px; height: 8px; background: #e5e7eb; border-radius: 4px; overflow: hidden; }
+  .seg-row .bar-fill { position: absolute; top: 0; bottom: 0; background: var(--fn-blue); border-radius: 4px; }
+  .seg-row .dur { color: var(--fn-gray); font-size: 12px; }
+  .seg-btn { background: #e5e7eb; color: var(--fn-dark); border: 0; border-radius: 4px; padding: 4px 8px; font-size: 12px; cursor: pointer; }
+  .seg-btn:hover { background: #d1d5db; }
+  .seg-btn.danger { background: #fee2e2; color: #b91c1c; }
+  .seg-btn.danger:hover { background: #fecaca; }
+  .seg-btn:disabled { opacity: .4; cursor: not-allowed; }
+  .progress-wrap { margin-top: 12px; }
+  .progress { height: 10px; background: #e5e7eb; border-radius: 5px; overflow: hidden; }
+  .progress-fill { height: 100%; background: var(--fn-blue); width: 0; transition: width .3s; }
+  .progress-text { font-size: 13px; margin-top: 6px; color: var(--fn-gray); }
+  .path-row { display: flex; gap: 8px; margin-bottom: 12px; }
+  .path-row input[type=text] { flex: 1; padding: 8px 12px; border: 1px solid #d1d5db; border-radius: 6px; font-size: 13px; font-family: inherit; }
+  .path-row input[type=text]:focus { outline: none; border-color: var(--fn-blue); box-shadow: 0 0 0 2px rgba(37,99,235,.15); }
+  .path-row .btn { white-space: nowrap; }
+  .msg { padding: 10px 12px; border-radius: 6px; font-size: 13px; margin-top: 10px; }
+  .msg.error { background: #fef2f2; color: #b91c1c; border: 1px solid #fecaca; }
+  .msg.success { background: #f0fdf4; color: #15803d; border: 1px solid #bbf7d0; }
+  .msg.info { background: #eff6ff; color: #1d4ed8; border: 1px solid #bfdbfe; }
+  .hidden { display: none !important; }
+  footer { text-align: center; color: #9ca3af; font-size: 12px; padding: 20px; }
+  @media (max-width: 640px) {
+    .info-grid { grid-template-columns: 1fr 1fr; }
+    #video-preview { max-height: 240px; }
+    .seg-row input[type=number] { width: 76px; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <img src="images/icon_64.png" alt="logo">
+  <div>
+    <h1>视频裁剪</h1>
+    <div class="sub">H.264 视频时间线裁剪 · 流复制不转码 · 保留原始画质</div>
+  </div>
+</header>
+<main>
+  <div id="msg-area"></div>
+
+  <div class="card">
+    <h2><span class="step-badge">1</span> 选择片源</h2>
+    <div class="hint">可直接输入 NAS 上已授权目录的完整路径，或从下方目录浏览器中浏览选择视频文件。若提示未授权，请先在「应用设置」中授权存放视频的目录。</div>
+    <div class="path-row">
+      <input type="text" id="src-path-input" placeholder="例如 /vol1/1000/NAS/视频" autocomplete="off" spellcheck="false">
+      <button class="btn secondary" id="btn-goto-src">前往</button>
+    </div>
+    <div id="src-browser">
+      <div class="browser">
+        <div class="crumb" id="src-crumb"></div>
+        <div class="browser-list" id="src-list"></div>
+      </div>
+    </div>
+    <div id="src-info" class="hidden"></div>
+  </div>
+
+  <div class="card">
+    <h2><span class="step-badge">2</span> 时间线裁剪</h2>
+    <div class="hint">拖动时间线上的手柄调整当前片段起止；点击片段或时间线可定位预览。可添加多段并按列表顺序拼接。灰色刻度是关键帧，流复制模式下起点会吸附到关键帧。</div>
+    <div id="editor-area" class="hidden">
+      <div class="video-wrap">
+        <video id="video-preview" controls playsinline preload="metadata"></video>
+      </div>
+      <div class="timeline-main">
+        <div class="timeline-ruler" id="timeline-ruler"></div>
+        <div class="timeline-track" id="timeline-track">
+          <div class="timeline-kf-layer" id="timeline-kf-layer"></div>
+          <div class="timeline-seg-layer" id="timeline-seg-layer"></div>
+          <div class="timeline-playhead" id="timeline-playhead"></div>
+          <div class="timeline-kf-target hidden" id="timeline-kf-target"></div>
+          <div class="timeline-handle hidden" id="handle-start" title="拖动调整片段起点"></div>
+          <div class="timeline-handle hidden" id="handle-end" title="拖动调整片段终点"></div>
+        </div>
+        <div class="timeline-times" id="timeline-times"></div>
+      </div>
+      <div class="kf-step" id="kf-step">
+        <button class="seg-btn" id="btn-kf-prev" title="将当前片段起点移到上一个关键帧">◀ 上一个关键帧</button>
+        <button class="seg-btn" id="btn-kf-next" title="将当前片段起点移到下一个关键帧">下一个关键帧 ▶</button>
+        <span style="font-size:12px;color:var(--fn-gray);">拖动起点手柄时橙色竖线表示将吸附到的关键帧</span>
+      </div>
+      <div class="timeline-hint" id="timeline-hint">默认流复制，不重新编码、保留原始画质；起点吸附到关键帧，实际输出范围以片段数值为准。</div>
+      <div class="prec-row" id="prec-row">
+        <label><input type="checkbox" id="chk-precise"> 精确裁剪（重新编码，非流复制）</label>
+        <span id="prec-note" style="color:var(--fn-gray);font-size:12px;">开启后起点不再吸附关键帧，可精确到帧；需要 CPU 重新编码，耗时较长。</span>
+      </div>
+    </div>
+    <div id="timeline-empty" class="timeline-empty">选择片源后显示视频预览与时间线</div>
+    <div class="timeline" id="seg-list"></div>
+    <div style="display:flex; gap:8px; flex-wrap:wrap;">
+      <button class="btn secondary" id="btn-add-all">添加全片</button>
+      <button class="btn secondary" id="btn-add-seg">添加片段</button>
+      <button class="btn danger" id="btn-clear-segs" disabled>清空</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2><span class="step-badge">3</span> 输出目录</h2>
+    <div class="hint">可直接输入已授权目录的完整路径作为保存位置，或从下方目录浏览器中进入目录（进入即设为输出目录）。</div>
+    <div class="path-row">
+      <input type="text" id="out-path-input" placeholder="例如 /vol1/1000/NAS/裁剪结果" autocomplete="off" spellcheck="false">
+      <button class="btn secondary" id="btn-goto-out">前往</button>
+    </div>
+    <div id="out-browser">
+      <div class="browser">
+        <div class="crumb" id="out-crumb"></div>
+        <div class="browser-list" id="out-list"></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2><span class="step-badge">4</span> 开始裁剪</h2>
+    <div style="display:flex; gap:12px; align-items:center;">
+      <button class="btn" id="btn-start" disabled>开始裁剪</button>
+      <span id="task-state" style="font-size:13px; color:var(--fn-gray);"></span>
+    </div>
+    <div class="progress-wrap hidden" id="progress-wrap">
+      <div class="progress"><div class="progress-fill" id="progress-fill"></div></div>
+      <div class="progress-text" id="progress-text"></div>
+    </div>
+  </div>
+  <footer>视频裁剪 v1.0.0 · 基于 ffmpeg stream copy / 可选精确编码</footer>
+</main>
+<script src="js/app.js"></script>
+</body>
+</html>

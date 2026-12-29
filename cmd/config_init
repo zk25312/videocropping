@@ -1,0 +1,13 @@
+#!/bin/sh
+# 配置变更应用前执行：把当前授权目录列表写入数据目录。
+# 运行中的后端按请求读取该文件，因此新增授权目录后无需重启应用。
+if [ -n "${TRIM_PKGVAR:-}" ]; then
+    mkdir -p "$TRIM_PKGVAR" 2>/dev/null || true
+    if [ -n "${TRIM_DATA_ACCESSIBLE_PATHS:-}" ]; then
+        printf '%s' "${TRIM_DATA_ACCESSIBLE_PATHS}" | tr ':' '\n' | sed '/^[[:space:]]*$/d' > "$TRIM_PKGVAR/accessible_paths.txt" 2>/dev/null || true
+    else
+        : > "$TRIM_PKGVAR/accessible_paths.txt" 2>/dev/null || true
+    fi
+    chmod 0644 "$TRIM_PKGVAR/accessible_paths.txt" 2>/dev/null || true
+fi
+exit 0

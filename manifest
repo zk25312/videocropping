@@ -1,0 +1,18 @@
+appname               = videocropping
+version               = 1.0.0
+display_name          = 视频裁剪
+desc                  = 基于时间线的视频裁剪工具：支持 H.264 视频按时间线自由裁剪与拼接，原视频流复制与转码两种。
+platform              = all
+source                = thirdparty
+maintainer            = byzk
+distributor           = byzk
+desktop_uidir         = ui
+desktop_applaunchname = videocropping.Application
+maintainer_url = https://github.com/zk25312/
+
+install_dep_apps = python312
+os_min_version = 1.2.0
+ctl_stop = true
+checkport = false
+disable_authorization_path = false
+distributor_url = https://github.com/zk25312/

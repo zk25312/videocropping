@@ -1,0 +1,212 @@
+#!/bin/sh
+# 视频裁剪应用生命周期脚本：start/stop/status
+# 使用 POSIX sh 语法，LF 换行，可重复执行。
+#
+# 安装后的目录结构（target 即 ${TRIM_APPDEST}）：
+#   ${TRIM_APPDEST}/backend/server.py
+#   ${TRIM_APPDEST}/ui/...
+# 统一网关把 /app/videocropping 转发到 ${TRIM_APPDEST}/app.sock。
+
+APPNAME="${TRIM_APPNAME:-videocropping}"
+APPDEST="${TRIM_APPDEST:-}"
+PKGVAR="${TRIM_PKGVAR:-/tmp}"
+SOCK="$APPDEST/app.sock"
+PIDFILE="$PKGVAR/app.pid"
+LOGFILE="$PKGVAR/app.log"
+ACCESSIBLE_FILE="$PKGVAR/accessible_paths.txt"
+
+# Python 运行时（manifest 已声明 install_dep_apps=python312）
+if [ -d "/var/apps/python312/target/bin" ]; then
+    export PATH="/var/apps/python312/target/bin:$PATH"
+fi
+
+log_msg() {
+    echo "$(date '+%Y-%m-%d %H:%M:%S') - $1" >> "$LOGFILE" 2>/dev/null || true
+}
+
+# 把当前授权目录列表落盘。运行中的后端会按请求读取这个文件，所以用户在应用
+# 设置里新增/删除授权目录后（config_init / config_callback 也会写），不需要
+# 重启应用就能生效。
+write_accessible_paths() {
+    if [ -n "${TRIM_DATA_ACCESSIBLE_PATHS:-}" ]; then
+        printf '%s' "${TRIM_DATA_ACCESSIBLE_PATHS}" | tr ':' '\n' | sed '/^[[:space:]]*$/d' > "$ACCESSIBLE_FILE" 2>/dev/null || return 1
+    else
+        : > "$ACCESSIBLE_FILE" 2>/dev/null || return 1
+    fi
+    chmod 0644 "$ACCESSIBLE_FILE" 2>/dev/null || true
+    return 0
+}
+
+write_user_error() {
+    if [ -n "${TRIM_TEMP_LOGFILE:-}" ]; then
+        echo "$1" > "$TRIM_TEMP_LOGFILE" 2>/dev/null || true
+    fi
+}
+
+find_pid() {
+    if [ -f "$PIDFILE" ]; then
+        pid=$(head -n 1 "$PIDFILE" 2>/dev/null | tr -d '[:space:]')
+        case "$pid" in
+            ''|*[!0-9]*) rm -f "$PIDFILE"; return 1 ;;
+        esac
+        if kill -0 "$pid" 2>/dev/null; then
+            echo "$pid"
+            return 0
+        fi
+        rm -f "$PIDFILE"
+    fi
+    return 1
+}
+
+is_running() {
+    find_pid >/dev/null 2>&1
+}
+
+# 文件存在不等于服务在 listen：必须实际 connect 一次，否则网关会报 Bad Gateway。
+socket_ready() {
+    [ -S "$SOCK" ] || return 1
+    python3 - "$SOCK" >/dev/null 2>&1 <<'PY'
+import socket
+import sys
+
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.settimeout(1)
+try:
+    s.connect(sys.argv[1])
+except OSError:
+    sys.exit(1)
+finally:
+    s.close()
+PY
+}
+
+start() {
+    if is_running; then
+        if socket_ready; then
+            echo "视频裁剪已在运行 (pid $(find_pid))"
+            return 0
+        fi
+        echo "视频裁剪进程在运行但 socket 不可用，尝试重启"
+        stop
+    fi
+
+    if [ -z "$APPDEST" ]; then
+        write_user_error "视频裁剪启动失败：缺少 TRIM_APPDEST 环境变量"
+        return 1
+    fi
+    if [ ! -f "$APPDEST/backend/server.py" ]; then
+        write_user_error "视频裁剪启动失败：未找到 $APPDEST/backend/server.py"
+        return 1
+    fi
+
+    if ! mkdir -p "$PKGVAR" 2>/dev/null; then
+        write_user_error "视频裁剪启动失败：无法创建数据目录 $PKGVAR"
+        return 1
+    fi
+    # 飞牛存储卷上新文件的权限位不可靠，日志先建好并显式给权限。
+    if ! touch "$LOGFILE" 2>/dev/null; then
+        write_user_error "视频裁剪启动失败：无法写入日志 $LOGFILE"
+        return 1
+    fi
+    chmod 0644 "$LOGFILE" 2>/dev/null || true
+
+    if ! write_accessible_paths; then
+        # 写不了就删掉旧文件，让后端回落到启动环境变量，避免继续读过期授权。
+        rm -f "$ACCESSIBLE_FILE" 2>/dev/null || true
+        log_msg "Warning: failed to persist accessible paths"
+    fi
+
+    # 清理上次异常退出留下的 socket 文件（此时已确认没有活着的实例）。
+    if [ -S "$SOCK" ]; then
+        rm -f "$SOCK"
+    fi
+
+    log_msg "Starting videocropping..."
+    cd "$APPDEST" || {
+        write_user_error "视频裁剪启动失败：无法进入 $APPDEST"
+        return 1
+    }
+    python3 "$APPDEST/backend/server.py" >>"$LOGFILE" 2>&1 &
+    pid=$!
+    printf '%s' "$pid" > "$PIDFILE"
+    chmod 0644 "$PIDFILE" 2>/dev/null || true
+
+    i=0
+    while [ "$i" -lt 30 ]; do
+        if ! kill -0 "$pid" 2>/dev/null; then
+            log_msg "Process exited during startup"
+            rm -f "$PIDFILE"
+            write_user_error "视频裁剪启动失败，请查看日志 $LOGFILE"
+            return 1
+        fi
+        if socket_ready; then
+            log_msg "Started, pid $pid"
+            echo "视频裁剪已启动 (pid $pid)"
+            return 0
+        fi
+        i=$((i + 1))
+        sleep 1
+    done
+
+    log_msg "Startup timeout, socket $SOCK is not listening"
+    kill "$pid" 2>/dev/null || true
+    sleep 1
+    kill -9 "$pid" 2>/dev/null || true
+    rm -f "$PIDFILE" "$SOCK"
+    write_user_error "视频裁剪启动超时，请查看日志 $LOGFILE"
+    return 1
+}
+
+stop() {
+    if ! is_running; then
+        rm -f "$SOCK"
+        echo "视频裁剪未运行"
+        return 0
+    fi
+
+    pid=$(find_pid)
+    log_msg "Stopping pid $pid..."
+    kill "$pid" 2>/dev/null || true
+    i=0
+    while [ "$i" -lt 10 ]; do
+        if ! kill -0 "$pid" 2>/dev/null; then
+            break
+        fi
+        i=$((i + 1))
+        sleep 1
+    done
+    if kill -0 "$pid" 2>/dev/null; then
+        log_msg "Force killing pid $pid"
+        kill -9 "$pid" 2>/dev/null || true
+    fi
+    rm -f "$PIDFILE" "$SOCK"
+    echo "视频裁剪已停止"
+    return 0
+}
+
+status() {
+    if is_running; then
+        if socket_ready; then
+            echo "视频裁剪运行中 (pid $(find_pid))"
+            return 0
+        fi
+        echo "视频裁剪进程存在但 socket 不可用"
+        return 3
+    fi
+    echo "视频裁剪未运行"
+    return 3
+}
+
+case "${1:-}" in
+    start) start ;;
+    stop) stop ;;
+    status) status ;;
+    restart)
+        stop
+        start
+        ;;
+    *)
+        echo "用法: $0 {start|stop|status|restart}" >&2
+        exit 1
+        ;;
+esac
